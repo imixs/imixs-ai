@@ -13,9 +13,12 @@ import java.util.List;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
+import org.imixs.ai.agent.handler.ToolCallHandlerTaskComplete;
 import org.imixs.ai.api.ImixsAIContextHandler;
 import org.imixs.ai.api.LLMConfigService;
 import org.imixs.ai.api.OpenAIAPIService;
+import org.imixs.ai.toolcall.ToolCallEvent;
+import org.imixs.ai.toolcall.ToolCallFunction;
 import org.imixs.ai.toolcall.ToolCallResult;
 import org.imixs.ai.workflow.ImixsAIPromptService;
 import org.imixs.workflow.ItemCollection;
@@ -24,21 +27,24 @@ import org.imixs.workflow.engine.EventLogService;
 import org.imixs.workflow.engine.WorkflowService;
 import org.imixs.workflow.engine.jpa.EventLog;
 import org.imixs.workflow.exceptions.AccessDeniedException;
-import org.imixs.workflow.exceptions.AdapterException;
 import org.imixs.workflow.exceptions.ModelException;
 import org.imixs.workflow.exceptions.PluginException;
 import org.imixs.workflow.exceptions.ProcessingErrorException;
+import org.imixs.workflow.exceptions.WorkflowException;
 import org.openbpmn.bpmn.BPMNModel;
 
 import jakarta.annotation.Resource;
 import jakarta.annotation.security.DeclareRoles;
 import jakarta.annotation.security.RunAs;
+import jakarta.ejb.EJBException;
 import jakarta.ejb.LocalBean;
 import jakarta.ejb.SessionContext;
 import jakarta.ejb.Stateless;
 import jakarta.ejb.TransactionAttribute;
 import jakarta.ejb.TransactionAttributeType;
+import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
+import jakarta.json.JsonValue;
 import jakarta.persistence.OptimisticLockException;
 
 /**
@@ -147,6 +153,12 @@ public class AIAgentOperator {
     @Inject
     AIAgentEventLogCleanupService cleanupService;
 
+    @Inject
+    AIAgentWorkflowService agentWorkflowService;
+
+    @Inject
+    Event<ToolCallEvent> toolCallEventObservers;
+
     /**
      * Looks up EventLog entries for the topic "ai.agent.process" and processes each
      * one in a new transaction. Uses optimistic locking to prevent concurrent
@@ -252,6 +264,54 @@ public class AIAgentOperator {
     }
 
     /**
+     * This method creates a new Agent Workitem based on a given Agent configuration
+     *
+     * The method expects an instance of the parent process
+     * 
+     * <pre>
+      {@code
+       <imixs-ai name="AGENT">
+          <debug>false</debug>  
+          <agent.model>ai-agent-calculator-de-1.0</agent.model>
+          <agent.init.task>100</agent.init.task>
+          <agent.init.event>100</agent.init.event>
+       </imixs-ai>
+        }
+     * </pre>
+     * 
+     * @param agentConfig
+     * @return
+     * @throws ModelException
+     * @throws PluginException
+     * @throws ProcessingErrorException
+     * @throws AccessDeniedException
+     */
+    public ItemCollection createAgent(ItemCollection agentConfig, ItemCollection workitem)
+            throws AccessDeniedException, ProcessingErrorException, PluginException, ModelException {
+
+        logger.log(Level.INFO, "├── 🔃 creating new AIAgent....");
+        String model = agentConfig.getItemValueString(AIAgentOperator.AGENT_CONFIG_MODEL);
+        int initTask = agentConfig.getItemValueInteger(AIAgentOperator.AGENT_CONFIG_INIT_TASK);
+        int initEvent = agentConfig.getItemValueInteger(AIAgentOperator.AGENT_CONFIG_INIT_EVENT);
+        ItemCollection agentWorkitem = new ItemCollection().model(model).task(initTask).event(initEvent);
+
+        logger.log(Level.INFO, "│   ├── ModelVersion: " + model);
+        logger.log(Level.INFO, "│   ├── InitTask: " + initTask);
+        logger.log(Level.INFO, "│   ├── InitEvent: " + initEvent);
+        logger.log(Level.INFO, "│   ├── Workitem Ref: " + workitem.getUniqueID());
+
+        // set agent.ref
+        agentWorkitem.appendItemValueUnique(AIAgentOperator.ITEM_AGENT_WORKITEM_REF, workitem.getUniqueID());
+        // set workitem ref
+        agentWorkitem.appendItemValueUnique("$workitemref", workitem.getUniqueID());
+
+        // process workitem
+        agentWorkitem = workflowService.processWorkItem(agentWorkitem);
+        logger.log(Level.INFO, "├── ✅ AI Agent created: {0}", agentWorkitem.getUniqueID());
+        return agentWorkitem;
+    }
+
+    /**
      * Runs the agent loop for a single workitem.
      * <p>
      * Restores the conversation context from the workitem. If no system message
@@ -306,9 +366,7 @@ public class AIAgentOperator {
                 eventCallback = eventCompleted;
             }
         }
-        if (eventError == 0) {
-            eventError = eventCompleted;
-        }
+
         if (timeout <= 0) {
             timeout = DEFAULT_TIMEOUT_MS;
         }
@@ -429,7 +487,13 @@ public class AIAgentOperator {
                             "│   ├── ⏳ awaiting user input — triggering callback event {0}", eventCallback);
 
                     workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_WAITING);
-                    triggerWorkflowEvent(workitem, eventCallback);
+                    String callbackError = tryTriggerWorkflowEvent(workitem, eventCallback);
+                    if (callbackError != null) {
+                        // Hand over to the central error handling (catch block below)
+                        throw new PluginException(AIAgentOperator.class.getSimpleName(),
+                                "AGENT_CALLBACK_ERROR",
+                                "Callback event " + eventCallback + " failed: " + callbackError);
+                    }
                     return;
                 } else {
                     logger.log(Level.INFO,
@@ -453,96 +517,117 @@ public class AIAgentOperator {
                     // Check if task_complete was called in this tool call iteration
                     if (toolCallResult.isTaskComplete()) {
                         logger.log(Level.INFO,
-                                "│   ├── ✅ task complete via tool call — triggering success event {0}", eventCompleted);
-                        workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_DONE);
-                        triggerWorkflowEvent(workitem, eventCompleted);
+                                "│   ├── ✅ task complete via tool call — triggering completion event {0}",
+                                eventCompleted);
 
-                        return;
+                        workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_DONE);
+                        String processingError = tryTriggerWorkflowEvent(workitem, eventCompleted);
+
+                        if (processingError == null) {
+                            return;
+                        }
+
+                        // The workflow engine rejected the completion - report the error back to
+                        // the LLM as a new message and continue the agent loop
+                        logger.log(Level.WARNING, "│   ├── ⚠️ completion event {0} failed: {1}",
+                                new Object[] { eventCompleted, processingError });
+
+                        // The workflow engine rejected the completion - replace the tool result of
+                        // task_complete with the error, so the LLM sees that its call has failed
+                        workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_RUNNING);
+                        // Document the rejected completion (e.g. in the workflow history)
+                        fireCompletionFailedEvent(toolCallResult.getTaskCompleteToolCallId(), processingError);
+                        contextHandler.updateToolResult(toolCallResult.getTaskCompleteToolCallId(),
+                                "task_complete failed - the workflow could not be completed: " + processingError
+                                        + "\nThe task is NOT complete. Analyse the error, correct the data with the "
+                                        + "available tools, or ask the user a question instead.");
+                        contextHandler.storeContext();
+                        continue;
+
                     }
+
                 }
             }
 
             throw new PluginException(AIAgentOperator.class.getSimpleName(),
                     "AGENT_LOOP_ERROR", "Max iterations reached without result");
 
-        } catch (AdapterException | ModelException e) {
-            logger.log(Level.WARNING, "│   ├── ⚠️ Agent loop failed: {0}", e.getMessage());
-            workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_ERROR);
-            workitem.setItemValue(AGENT_ERROR_CODE, e.getErrorCode());
-            workitem.setItemValue(AGENT_ERROR_MESSAGE, e.getMessage());
-
-            try {
-                triggerWorkflowEvent(workitem, eventError);
-            } catch (Exception ex) {
-                logger.log(Level.SEVERE, "│   └── ❌ Failed to trigger error event: {0}", ex.getMessage());
-            }
+        } catch (Exception e) {
+            // Any failure of the agent loop (LLM error, timeout, max iterations,
+            // configuration error, ...) is handled in one place
+            handleAgentError(workitem, eventError, e);
         }
     }
 
     /**
-     * Triggers a BPMN workflow event on the workitem by setting the event ID and
-     * calling the WorkflowService. This advances the workitem to its next state
-     * according to the model — either the success task or the error task.
-     *
-     * @param workitem the AI-Task workitem
-     * @param eventId  BPMN event ID (success-event or error-event from agent
-     *                 config)
+     * Triggers a workflow event in a separate transaction on a copy of the
+     * workitem. Returns null on success, or an error message if the workflow engine
+     * rejected the processing.
      */
-    private void triggerWorkflowEvent(ItemCollection workitem, int eventId)
-            throws PluginException, ModelException {
-
-        workitem.event(eventId);
-        logger.info("│   ├── trigger event " + workitem.getModelVersion() + "  " + workitem.getTaskID() + "."
-                + workitem.getEventID());
-        workflowService.processWorkItem(workitem);
-        logger.info("│   └── ✅ Workflow event " + eventId + " triggered for " + workitem.getUniqueID());
+    private String tryTriggerWorkflowEvent(ItemCollection workitem, int eventId) {
+        // Work on a copy, so a failed attempt does not leave partial changes made
+        // by plugins in the agent workitem
+        ItemCollection copy = (ItemCollection) workitem.clone();
+        copy.event(eventId);
+        try {
+            agentWorkflowService.processWorkItemInNewTransaction(copy);
+            logger.info("│   └── ✅ Workflow event " + eventId + " triggered for " + workitem.getUniqueID());
+            return null;
+        } catch (Exception e) {
+            // Unwrap EJBException to get the original error message
+            Throwable cause = (e instanceof EJBException && e.getCause() != null) ? e.getCause() : e;
+            return cause.getMessage();
+        }
     }
 
     /**
-     * This method creates a new Agent Workitem based on a given Agent configuration
-     *
-     * The method expects an instance of the parent process
-     * 
-     * <pre>
-      {@code
-       <imixs-ai name="AGENT">
-          <debug>false</debug>  
-          <agent.model>ai-agent-calculator-de-1.0</agent.model>
-          <agent.init.task>100</agent.init.task>
-          <agent.init.event>100</agent.init.event>
-       </imixs-ai>
-        }
-     * </pre>
-     * 
-     * @param agentConfig
-     * @return
-     * @throws ModelException
-     * @throws PluginException
-     * @throws ProcessingErrorException
-     * @throws AccessDeniedException
+     * Fires a ToolCallEvent of type TOOLCALL_FAILED for a task_complete call that
+     * was rejected by the workflow engine, so observers (e.g. a history log) can
+     * document the failure in the workitem.
      */
-    public ItemCollection createAgent(ItemCollection agentConfig, ItemCollection workitem)
-            throws AccessDeniedException, ProcessingErrorException, PluginException, ModelException {
+    private void fireCompletionFailedEvent(String toolCallId, String error) {
+        ToolCallFunction function = new ToolCallFunction(ToolCallHandlerTaskComplete.TOOL_TASK_COMPLETE,
+                JsonValue.EMPTY_JSON_OBJECT, toolCallId, contextHandler);
+        function.setError(error);
+        toolCallEventObservers.fire(new ToolCallEvent(function, ToolCallEvent.FAILED_TOOLCALL));
+    }
 
-        logger.log(Level.INFO, "├── 🔃 creating new AIAgent....");
-        String model = agentConfig.getItemValueString(AIAgentOperator.AGENT_CONFIG_MODEL);
-        int initTask = agentConfig.getItemValueInteger(AIAgentOperator.AGENT_CONFIG_INIT_TASK);
-        int initEvent = agentConfig.getItemValueInteger(AIAgentOperator.AGENT_CONFIG_INIT_EVENT);
-        ItemCollection agentWorkitem = new ItemCollection().model(model).task(initTask).event(initEvent);
+    /**
+     * Handles a failed agent loop: documents the error in the workitem and triggers
+     * the configured error event in a separate transaction. This works even if the
+     * current transaction is already marked for rollback, so the workitem always
+     * leaves the AI task with a visible error state.
+     */
+    private void handleAgentError(ItemCollection workitem, int eventError, Exception e) {
+        Throwable cause = (e instanceof EJBException && e.getCause() != null) ? e.getCause() : e;
+        String errorCode = (cause instanceof WorkflowException)
+                ? ((WorkflowException) cause).getErrorCode()
+                : "AGENT_ERROR";
+        String errorMessage = (cause.getMessage() != null) ? cause.getMessage() : cause.getClass().getSimpleName();
+        logger.log(Level.WARNING, "│   ├── ⚠️ Agent loop failed: {0} - {1}", new Object[] { errorCode, errorMessage });
 
-        logger.log(Level.INFO, "│   ├── ModelVersion: " + model);
-        logger.log(Level.INFO, "│   ├── InitTask: " + initTask);
-        logger.log(Level.INFO, "│   ├── InitEvent: " + initEvent);
-        logger.log(Level.INFO, "│   ├── Workitem Ref: " + workitem.getUniqueID());
+        workitem.setItemValue(ITEM_AGENT_STATUS, AGENT_STATUS_ERROR);
+        workitem.setItemValue(AGENT_ERROR_CODE, errorCode);
+        workitem.setItemValue(AGENT_ERROR_MESSAGE, errorMessage);
 
-        // set agent.ref
-        agentWorkitem.appendItemValueUnique(AIAgentOperator.ITEM_AGENT_WORKITEM_REF, workitem.getUniqueID());
-        // set workitem ref
-        agentWorkitem.appendItemValueUnique("$workitemref", workitem.getUniqueID());
+        // Persist the conversation so far - it shows what the agent did before the
+        // error
+        try {
+            contextHandler.storeContext();
+        } catch (Exception ex) {
+            logger.log(Level.WARNING, "│   ├── ⚠️ Unable to store agent context: {0}", ex.getMessage());
+        }
 
-        // process workitem
-        agentWorkitem = workflowService.processWorkItem(agentWorkitem);
-        logger.log(Level.INFO, "├── ✅ AI Agent created: {0}", agentWorkitem.getUniqueID());
-        return agentWorkitem;
+        if (eventError <= 0) {
+            logger.severe("│   └── ❌ No error event defined - workitem " + workitem.getUniqueID()
+                    + " remains in its current state!");
+            return;
+        }
+        String processingError = tryTriggerWorkflowEvent(workitem, eventError);
+        if (processingError != null) {
+            logger.log(Level.SEVERE, "│   └── ❌ Failed to trigger error event {0}: {1}",
+                    new Object[] { eventError, processingError });
+
+        }
     }
 }

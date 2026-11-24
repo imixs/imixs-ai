@@ -222,6 +222,7 @@ public class OpenAIAPIService implements Serializable {
             ImixsAIContextHandler contextHandler, String resultType) throws AdapterException {
         boolean taskComplete = false;
         String resultValue = null;
+        String taskCompleteToolCallId = null;
 
         // Parse the JSON result
         JsonReader jsonReader = Json.createReader(new StringReader(jsonCompletionResult));
@@ -330,13 +331,15 @@ public class OpenAIAPIService implements Serializable {
                 // is task completed?
                 if (toolCallFunction.isTaskCompleted()) {
                     taskComplete = true;
+                    taskCompleteToolCallId = toolCallId;
                     // no break — remaining tool calls must still receive their addToolResult
                 }
             }
         }
 
         // return the toolCallResult object
-        return new ToolCallResult(true, taskComplete, resultValue);
+        // return new ToolCallResult(true, taskComplete, resultValue);
+        return new ToolCallResult(true, taskComplete, resultValue, taskCompleteToolCallId);
     }
 
     /**

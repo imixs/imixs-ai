@@ -26,6 +26,10 @@ package org.imixs.ai.toolcall;
  * processed
  * <li>AFTER_TOOLCALL - is send immediately after a tool call was processed
  * </ul>
+ * <p>
+ * TOOLCALL_FAILED is fired when a tool call was executed, but its effect was
+ * rejected afterwards (e.g. task_complete, where the workflow engine refused
+ * the completion event)
  * 
  * 
  * @author Ralph Soika
@@ -36,6 +40,7 @@ public class ToolCallEvent {
 
     public static final int BEFORE_TOOLCALL = 1;
     public static final int AFTER_TOOLCALL = 2;
+    public static final int FAILED_TOOLCALL = 3;
 
     private int eventType;
     private ToolCallFunction _function;

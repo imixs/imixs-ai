@@ -32,4 +32,7 @@ public class APIUtil {
 
     private static Logger logger = Logger.getLogger(APIUtil.class.getName());
 
+    // Name of the mandatory tool call argument holding the LLM's explanation
+    public static final String ARG_EXPLANATION = "explanation";
+
 }

@@ -73,7 +73,7 @@ public class ToolCallHandlerTaskComplete implements ToolCallHandler, Serializabl
 
         _function.setTaskCompleted(true);
         _function.setResultValue(result);
-        _function.setToolMessage("Task completed");
+        _function.setToolMessage("Completion requested");
 
     }
 }

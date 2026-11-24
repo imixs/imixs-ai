@@ -41,6 +41,7 @@ import jakarta.json.JsonArrayBuilder;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
+import jakarta.json.JsonValue;
 
 /**
  * The ImixsAIContextHandler is a mutable builder class for conversations with
@@ -275,6 +276,30 @@ public class ImixsAIContextHandler implements Serializable {
     }
 
     /**
+     * Replaces the content of an existing tool result message. Used to report an
+     * error that occurred after a tool call was executed (e.g. a failed workflow
+     * completion) without adding a new message. Chat templates require that a tool
+     * result is followed by an assistant message, so appending a user message at
+     * this point would break the request.
+     *
+     * @return true if the tool result was found and updated
+     */
+    public boolean updateToolResult(String toolCallId, String content) {
+        if (toolCallId == null || context == null) {
+            return false;
+        }
+        for (int i = context.size() - 1; i >= 0; i--) {
+            ItemCollection message = context.get(i);
+            if (ROLE_TOOL.equals(message.getItemValueString(ITEM_ROLE))
+                    && toolCallId.equals(message.getItemValueString(ITEM_TOOL_CALL_ID))) {
+                message.setItemValue(ITEM_MESSAGE, content);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * This method reset the current context.
      */
     public void resetContext() {
@@ -321,6 +346,10 @@ public class ImixsAIContextHandler implements Serializable {
     /**
      * Adds a function/tool definition to the request. Functions are not persisted -
      * they are set by the agent before each request.
+     * <p>
+     * Each function schema is extended by a mandatory 'explanation' parameter, so
+     * the LLM documents every single tool call. The explanation can be evaluated by
+     * ToolCallEvent observers, e.g. to write a workflow history entry.
      *
      * @param name           - function name, e.g. "load_skill"
      * @param description    - description for the LLM when to call this function
@@ -328,15 +357,55 @@ public class ImixsAIContextHandler implements Serializable {
      *                       {"type":"object","properties":{"process_id":{"type":"string"}}}
      */
     public ImixsAIContextHandler addFunction(String name, String description, String parametersJson) {
+        JsonObject parameters;
+        try (JsonReader reader = Json.createReader(new StringReader(parametersJson))) {
+            parameters = reader.readObject();
+        }
+        parameters = addExplanationParameter(parameters);
+
         JsonObjectBuilder functionBuilder = Json.createObjectBuilder()
                 .add("type", "function")
                 .add("function", Json.createObjectBuilder()
                         .add("name", name)
                         .add("description", description)
-                        .add("parameters", Json.createReader(
-                                new StringReader(parametersJson)).readObject()));
+                        .add("parameters", parameters));
         functions.add(functionBuilder.build());
         return this;
+    }
+
+    /**
+     * Adds a mandatory 'explanation' parameter to a tool parameter schema. The
+     * parameter is inserted as the FIRST property, so the LLM writes its
+     * explanation before generating the actual tool arguments. If the schema
+     * already defines an 'explanation' property, it is returned unchanged.
+     */
+    private JsonObject addExplanationParameter(JsonObject schema) {
+        JsonObject properties = schema.containsKey("properties")
+                ? schema.getJsonObject("properties")
+                : JsonValue.EMPTY_JSON_OBJECT;
+        if (properties.containsKey(APIUtil.ARG_EXPLANATION)) {
+            return schema;
+        }
+
+        // Build new properties with 'explanation' first, followed by the original ones
+        JsonObjectBuilder newProperties = Json.createObjectBuilder()
+                .add(APIUtil.ARG_EXPLANATION, Json.createObjectBuilder()
+                        .add("type", "string")
+                        .add("description",
+                                "One short sentence for the workflow protocol: what you are doing with this "
+                                        + "call and why. Write it in the language of the task instructions."));
+        properties.forEach((key, value) -> newProperties.add(key, value));
+
+        // Mark 'explanation' as required, keep existing required entries
+        JsonArrayBuilder required = Json.createArrayBuilder().add(APIUtil.ARG_EXPLANATION);
+        if (schema.containsKey("required")) {
+            schema.getJsonArray("required").forEach(value -> required.add(value));
+        }
+
+        return Json.createObjectBuilder(schema)
+                .add("properties", newProperties)
+                .add("required", required)
+                .build();
     }
 
     /**

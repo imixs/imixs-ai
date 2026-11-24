@@ -23,14 +23,30 @@ public class ToolCallResult {
     private final boolean wasToolCall;
     private final boolean taskComplete;
     private final String resultValue;
+    // Id of the task_complete tool call (if any), used to update its tool result
+    // later
+    private String taskCompleteToolCallId;
 
     // public static final String ITEM_PROMPT_DEFINITION = "prompt.definition";
     public static final String ITEM_PROMPT_TEMPLATE = "prompt-template";
 
-    public ToolCallResult(boolean wasToolCall, boolean taskComplete, String resultValue) {
+    // public ToolCallResult(boolean wasToolCall, boolean taskComplete, String
+    // resultValue) {
+    // this.wasToolCall = wasToolCall;
+    // this.taskComplete = taskComplete;
+    // this.resultValue = resultValue;
+    // }
+
+    public ToolCallResult(boolean wasToolCall, boolean taskComplete, String resultValue,
+            String taskCompleteToolCallId) {
         this.wasToolCall = wasToolCall;
         this.taskComplete = taskComplete;
         this.resultValue = resultValue;
+        this.taskCompleteToolCallId = taskCompleteToolCallId;
+    }
+
+    public String getTaskCompleteToolCallId() {
+        return taskCompleteToolCallId;
     }
 
     public boolean wasToolCall() {
