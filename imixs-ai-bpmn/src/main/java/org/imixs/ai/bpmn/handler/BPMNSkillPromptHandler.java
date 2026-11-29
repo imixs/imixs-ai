@@ -12,14 +12,14 @@
  * SPDX-License-Identifier: EPL-2.0 OR GPL-2.0-or-later
  ****************************************************************************/
 
-package org.imixs.ai.bpmn.skill;
+package org.imixs.ai.bpmn.handler;
 
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.imixs.ai.api.ImixsAIPromptEvent;
-import org.imixs.ai.bpmn.util.BPMNSkillTreeCache;
+import org.imixs.ai.bpmn.util.BPMNSkillCache;
 import org.imixs.workflow.exceptions.AdapterException;
 
 import jakarta.enterprise.event.Observes;
@@ -50,14 +50,14 @@ import jakarta.inject.Inject;
  * @author rsoika
  *
  */
-public class AIPromptHandlerBPMNSkills {
+public class BPMNSkillPromptHandler {
 
     public static final String ITEM_AGENT_SKILLS = "ai.skill.bpmn";
 
     public static final String PROMPT_ERROR = "PROMPT_ERROR";
 
     @Inject
-    BPMNSkillTreeCache skillTreeCache;
+    BPMNSkillCache skillTreeCache;
 
     /**
      * Matches: <skill.bpmn/> <SKILL.BPMN/> <Skill.Bpmn /> etc.
@@ -65,7 +65,7 @@ public class AIPromptHandlerBPMNSkills {
     private static final Pattern BPMN_SKILLS_PATTERN = Pattern.compile("<\\s*skill\\.bpmn\\s*/>",
             Pattern.CASE_INSENSITIVE);
 
-    private static final Logger logger = Logger.getLogger(AIPromptHandlerBPMNSkills.class.getName());
+    private static final Logger logger = Logger.getLogger(BPMNSkillPromptHandler.class.getName());
 
     public void onEvent(@Observes ImixsAIPromptEvent event) throws AdapterException {
         if (event == null || event.getWorkitem() == null) {

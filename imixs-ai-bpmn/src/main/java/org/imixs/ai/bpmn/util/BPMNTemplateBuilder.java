@@ -94,10 +94,7 @@ public class BPMNTemplateBuilder {
                 }
             }
         }
-
         buffer.append("  \n");
-        System.out.print(buffer.toString());
-
         return buffer.toString();
 
     }

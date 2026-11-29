@@ -26,18 +26,12 @@
  *******************************************************************************/
 package org.imixs.ai.bpmn.util;
 
-import java.io.ByteArrayInputStream;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
-
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.ParserConfigurationException;
 
 import org.imixs.ai.bpmn.skill.EventSkill;
 import org.imixs.ai.bpmn.skill.ItemSkill;
@@ -48,12 +42,8 @@ import org.imixs.workflow.ItemCollection;
 import org.imixs.workflow.engine.DocumentEvent;
 import org.imixs.workflow.engine.ModelService;
 import org.imixs.workflow.exceptions.ModelException;
-import org.imixs.workflow.util.XMLParser;
 import org.openbpmn.bpmn.BPMNModel;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-import org.xml.sax.SAXException;
+import org.openbpmn.bpmn.exceptions.BPMNModelException;
 
 import jakarta.annotation.Priority;
 import jakarta.ejb.Singleton;
@@ -63,23 +53,37 @@ import jakarta.interceptor.Interceptor;
 
 /**
  * The BPMNSkillTreeCache is an application-scoped singleton EJB that builds and
- * caches a Markdown-formatted "skill tree" representation of all BPMN models,
- * for use in the AI BPMN Skill layer (e.g. AIPromptHandlerBPMNSkills).
- * <p>
- * The skill tree describes, per model, workflow group and start task, the
- * available events and form fields, so an LLM-based agent can decide which
- * business process to start and which data to collect.
+ * caches Markdown-formatted skill descriptions of all BPMN models for use in
+ * the AI BPMN Skill layer. It currently holds two independent skills:
+ * <ul>
+ * <li><b>BPMN skill tree</b> ({@link #getBPMNSkillTree()}) - describes, per
+ * model, workflow group and start task, the available events and form fields,
+ * so an LLM-based agent can decide which business process to start and which
+ * data to collect. Used by AIPromptHandlerBPMNSkills
+ * (&lt;skill.bpmn/&gt;).</li>
+ * <li><b>Meta workflow skill</b> ({@link #getMetaWorkflowSkill()}) - describes
+ * the public message interface of all core processes available for meta
+ * workflow modeling. Used by MetaWorkflowPromptHandler
+ * (&lt;skill.metaworkflow/&gt;).</li>
+ * </ul>
+ * Both skills are built lazily on first access and are reset together each time
+ * a BPMN model is saved.
  * <p>
  * This class builds on top of {@link AIModelManager} for read-only access to
  * BPMN model meta data. It does not access the ModelManager directly.
+ * <p>
+ * Concurrency: as an EJB singleton with container-managed concurrency, all
+ * business methods are serialized by the container (write lock), so no
+ * additional synchronization is required.
  *
  * @see AIModelManager
+ * @see MetaWorkflowSkillBuilder
  * @author rsoika
  */
 @Singleton
-public class BPMNSkillTreeCache {
+public class BPMNSkillCache {
 
-    private static final Logger logger = Logger.getLogger(BPMNSkillTreeCache.class.getName());
+    private static final Logger logger = Logger.getLogger(BPMNSkillCache.class.getName());
 
     /**
      * Matches an explicit opt-out tag within a Model's, Process/Group's, Task's or
@@ -87,7 +91,7 @@ public class BPMNSkillTreeCache {
      * marked with this tag are always excluded from the skill tree, regardless of
      * the level they appear on.
      */
-    private static final Pattern SKILL_IGNORE_PATTERN = Pattern.compile("<\\s*skill\\.ignore\\s*/?\\s*>",
+    public static final Pattern SKILL_IGNORE_PATTERN = Pattern.compile("<\\s*skill\\.ignore\\s*/?\\s*>",
             Pattern.CASE_INSENSITIVE);
 
     @Inject
@@ -98,10 +102,12 @@ public class BPMNSkillTreeCache {
 
     String skillTree = null;
 
+    String metaWorkflowSkill = null;
+
     /**
      * Default no-arg constructor required by CDI.
      */
-    public BPMNSkillTreeCache() {
+    public BPMNSkillCache() {
     }
 
     /**
@@ -110,9 +116,9 @@ public class BPMNSkillTreeCache {
      * unit/integration tests.
      *
      * @param modelService       a ModelService instance
-     * @param sharedModelManager a pre-configured SharedModelManager instance
+     * @param sharedModelManager a pre-configured AIModelManager instance
      */
-    BPMNSkillTreeCache(ModelService modelService, AIModelManager sharedModelManager) {
+    BPMNSkillCache(ModelService modelService, AIModelManager sharedModelManager) {
         this.modelService = modelService;
         this.sharedModelManager = sharedModelManager;
     }
@@ -143,15 +149,36 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Resets the cached skill tree, forcing a rebuild on the next access.
+     * Returns the Markdown description of all core processes available for meta
+     * models. The result is built on first access and cached until the next
+     * reset().
+     * <p>
+     * An empty result is not cached, so missing core processes are searched again
+     * on the next access.
+     *
+     * @return the cached or freshly built meta workflow skill (never null, may be
+     *         empty)
      */
-    public synchronized void reset() {
-        skillTree = null;
-        logger.info("├── BPMNSkillTreeCache reset - skill tree cache cleared.");
+    public String getMetaWorkflowSkill() {
+        if (metaWorkflowSkill != null && !metaWorkflowSkill.isEmpty()) {
+            logger.info("├── meta workflow skills taken from cache (" + metaWorkflowSkill.length() + " chars)");
+            return metaWorkflowSkill;
+        }
+        metaWorkflowSkill = buildMetaWorkflowSkill();
+        return metaWorkflowSkill;
     }
 
     /**
-     * Model uploads/deletions invalidate the cached skill tree.
+     * Resets all cached skills, forcing a rebuild on the next access.
+     */
+    public void reset() {
+        skillTree = null;
+        metaWorkflowSkill = null;
+        logger.info("├── BPMNSkillTreeCache reset - skill caches cleared.");
+    }
+
+    /**
+     * Model uploads/deletions invalidate the cached skills.
      *
      * @param documentEvent
      */
@@ -290,7 +317,7 @@ public class BPMNSkillTreeCache {
 
                     // Load Form description...
                     String formXml = sharedModelManager.fetchFormDefinitionByTask(initialTask);
-                    List<ItemSkill> formItems = parseFormFields(formXml);
+                    List<ItemSkill> formItems = FormDefinitionParser.parse(formXml);
                     initialTaskSkill.setItems(formItems);
 
                     ProcessSkill groupSkill = new ProcessSkill(group, poolDoc);
@@ -368,45 +395,6 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Parses an imixs-form XML definition and extracts all field descriptors
-     * relevant for the agent skill description. Layout information (sections,
-     * columns) is intentionally ignored.
-     *
-     * @param formXml the raw XML string of the form definition, may be null or
-     *                blank
-     * @return list of ItemSkill objects, empty if formXml is null/blank/invalid
-     */
-    private List<ItemSkill> parseFormFields(String formXml) {
-        List<ItemSkill> fields = new ArrayList<>();
-
-        if (formXml == null || formXml.isBlank()) {
-            return fields;
-        }
-
-        try {
-            DocumentBuilder builder = XMLParser.getSecureDocumentBuilder();
-            Document doc = builder.parse(new ByteArrayInputStream(formXml.getBytes(StandardCharsets.UTF_8)));
-
-            NodeList items = doc.getElementsByTagName("item");
-            for (int i = 0; i < items.getLength(); i++) {
-                Element item = (Element) items.item(i);
-                String name = item.getAttribute("name");
-                String type = item.getAttribute("type");
-                String label = item.getAttribute("label");
-                boolean required = "true".equalsIgnoreCase(item.getAttribute("required"));
-
-                if (!name.isBlank()) {
-                    fields.add(new ItemSkill(name, type, label, required));
-                }
-            }
-        } catch (IOException | ParserConfigurationException | SAXException e) {
-            logger.warning("Failed to parse form definition: " + e.getMessage());
-        }
-
-        return fields;
-    }
-
-    /**
      * Renders a list of ItemSkills as a Markdown snippet for use in the agent skill
      * description.
      *
@@ -429,5 +417,54 @@ public class BPMNSkillTreeCache {
             sb.append("): ").append(field.getLabel()).append("\n");
         }
         return sb.toString();
+    }
+
+    /**
+     * Builds the meta workflow skill. For each workflow group the latest model
+     * version is described by the {@link MetaWorkflowSkillBuilder}. Meta models
+     * created by Imixs-Diagram are skipped.
+     *
+     * @return the Markdown description of all core processes, may be empty
+     */
+    private String buildMetaWorkflowSkill() {
+        long start = System.currentTimeMillis();
+        logger.fine("├── loading meta workflow skills...");
+        StringBuilder result = new StringBuilder();
+        List<String> groups = modelService.findAllWorkflowGroups();
+        logger.fine("│   ├── workflow groups: " + groups);
+        for (String group : groups) {
+            logger.fine("│   ├── workflow group '" + group + "'");
+            try {
+                String version = modelService.findVersionByGroup(group);
+                if (version == null) {
+                    logger.fine("│   │   ├── ⚠️ no model version found");
+                    continue;
+                }
+                BPMNModel model = sharedModelManager.getModelManager().getModel(version);
+                String exporter = model.getDoc().getDocumentElement().getAttribute("exporter");
+                logger.fine("│   │   ├── model version: " + version + ", exporter: " + exporter);
+                if (MetaWorkflowSkillBuilder.META_MODEL_EXPORTER.equals(exporter)) {
+                    logger.fine("│   │   ├── skip - meta model");
+                    continue;
+                }
+
+                String documentation = sharedModelManager.getModelManager()
+                        .loadProcess(group, model)
+                        .getItemValueString("documentation");
+                String section = MetaWorkflowSkillBuilder.describe(group, documentation, model);
+                if (section.isEmpty()) {
+                    logger.fine("│   ├── skip workflow group '" + group
+                            + "' - no documentation, ignore tag or no messages");
+                    continue;
+                }
+                logger.info("│   ├── adding workflow group '" + group + "' (" + version + ")");
+                result.append(section);
+            } catch (ModelException | BPMNModelException e) {
+                logger.warning("│   ├── failed to read workflow group '" + group + "': " + e.getMessage());
+            }
+        }
+        logger.info("└── meta workflow skills loaded in " + (System.currentTimeMillis() - start) + "ms ("
+                + result.length() + " chars)");
+        return result.toString();
     }
 }

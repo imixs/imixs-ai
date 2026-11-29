@@ -68,7 +68,7 @@ import jakarta.interceptor.Interceptor;
  * skill tree building). Consumers that need to derive richer structures from
  * the model should build on top of this class instead of extending it.
  *
- * @see BPMNSkillTreeCache
+ * @see BPMNSkillCache
  * @see ModelManager
  * @author rsoika
  */

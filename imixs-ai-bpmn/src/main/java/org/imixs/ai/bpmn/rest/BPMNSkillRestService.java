@@ -19,7 +19,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import org.imixs.ai.bpmn.util.AIModelManager;
-import org.imixs.ai.bpmn.util.BPMNSkillTreeCache;
+import org.imixs.ai.bpmn.util.BPMNSkillCache;
 import org.imixs.ai.bpmn.util.BPMNTemplateBuilder;
 import org.imixs.workflow.ModelManager;
 import org.imixs.workflow.engine.WorkflowService;
@@ -38,19 +38,27 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
 /**
- * The MCPRestService provides Model Context Protocol (MCP) endpoints for
- * accessing workflow resources and tools.
- * 
+ * The BPMNSkillRestService provides read-only endpoints to inspect the skill
+ * texts generated from the BPMN models, exactly as they are injected into
+ * prompt templates. It is mainly intended for testing and debugging.
+ * <ul>
+ * <li>GET /ai/bpmn/skills - BPMN skill tree (&lt;skill.bpmn/&gt;)</li>
+ * <li>GET /ai/bpmn/skills/metaworkflow - meta workflow skill
+ * (&lt;skill.metaworkflow/&gt;)</li>
+ * <li>GET /ai/bpmn/template/model/version/{version} - process flow of a single
+ * model version</li>
+ * </ul>
+ *
  * @author rsoika
  */
 @Named
 @RequestScoped
 @Path("/ai/bpmn/")
 @Produces({ MediaType.APPLICATION_JSON, MediaType.TEXT_PLAIN })
-public class BPMNTemplateRestService implements Serializable {
+public class BPMNSkillRestService implements Serializable {
 
     private static final long serialVersionUID = 1L;
-    private static Logger logger = Logger.getLogger(BPMNTemplateRestService.class.getSimpleName());
+    private static Logger logger = Logger.getLogger(BPMNSkillRestService.class.getSimpleName());
 
     @Inject
     WorkflowService workflowService;
@@ -59,19 +67,34 @@ public class BPMNTemplateRestService implements Serializable {
     AIModelManager sharedModelManager;
 
     @Inject
-    BPMNSkillTreeCache skillTreeCache;
+    BPMNSkillCache skillCache;
 
     /**
-     * Translate all BPMN models into a skill tree
+     * Returns the BPMN skill tree of all models, as injected by the
+     * &lt;skill.bpmn/&gt; tag.
      */
     @GET
     @Path("/skills")
     @Produces({ MediaType.TEXT_PLAIN })
     public Response buildSkillTree() {
-        String skillSnapshot = skillTreeCache.getBPMNSkillTree();
-
+        String skillSnapshot = skillCache.getBPMNSkillTree();
         return Response.ok(skillSnapshot).build();
+    }
 
+    /**
+     * Returns the meta workflow skill describing all core processes available for
+     * meta workflow modeling, as injected by the &lt;skill.metaworkflow/&gt; tag.
+     * <p>
+     * Note: the raw skill is returned. If it is empty, the prompt handler replaces
+     * it with a fallback text - this endpoint returns an empty body instead, so an
+     * empty skill can be recognized.
+     */
+    @GET
+    @Path("/skills/metaworkflow")
+    @Produces({ MediaType.TEXT_PLAIN })
+    public Response buildMetaWorkflowSkill() {
+        String skill = skillCache.getMetaWorkflowSkill();
+        return Response.ok(skill).build();
     }
 
     /**
@@ -82,7 +105,7 @@ public class BPMNTemplateRestService implements Serializable {
     @Produces({ MediaType.TEXT_PLAIN })
     public Response buildPromptTemplate(@PathParam("version") String version) {
 
-        // Eingabe-Validierung
+        // validate input
         if (version == null || version.trim().isEmpty()) {
             logger.warning("Version parameter is null or empty");
             return Response.status(Response.Status.BAD_REQUEST)
@@ -111,7 +134,5 @@ public class BPMNTemplateRestService implements Serializable {
                     .entity("Model error: " + e.getMessage())
                     .build();
         }
-
     }
-
 }

@@ -51,7 +51,7 @@
   <bpmn2:signal id="signal_7" name="org.imixs.workflow.sepa.adapter.SEPARefRemoveAdapter"/>
   <bpmn2:collaboration id="Collaboration_1">
     <bpmn2:participant id="Participant_1" name="Rechnungseingang" processRef="Process_1">
-      <bpmn2:documentation id="documentation_oAvkHw"/>
+      <bpmn2:documentation id="documentation_oAvkHw"><![CDATA[The Workflow to validate inbound invoice doucments.]]></bpmn2:documentation>
     </bpmn2:participant>
     <bpmn2:participant id="participant_n0G0AA" name="Default Process" processRef="process_2"/>
   </bpmn2:collaboration>
@@ -6750,7 +6750,7 @@ if (  ( workitem.get(refField) == null || ''==workitem.get(refField)[0])   ) {
     </bpmn2:sequenceFlow>
   </bpmn2:process>
   <bpmn2:process id="process_2" name="Default Process" processType="Public">
-    <bpmn2:documentation id="documentation_vn3mZw"/>
+    <bpmn2:documentation id="documentation_vn3mZw"><![CDATA[Invoice Workflows]]></bpmn2:documentation>
     <bpmn2:extensionElements>
       <open-bpmn:auto-align/>
     </bpmn2:extensionElements>

@@ -9,28 +9,22 @@
  ****************************************************************************/
 package org.imixs.ai.bpmn.handler;
 
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.logging.Level;
 import java.util.logging.Logger;
 
-import javax.xml.parsers.DocumentBuilder;
-
 import org.imixs.ai.api.ImixsAIPromptEvent;
+import org.imixs.ai.bpmn.skill.ItemSkill;
 import org.imixs.ai.bpmn.util.AIModelManager;
+import org.imixs.ai.bpmn.util.FormDefinitionParser;
 import org.imixs.workflow.ItemCollection;
 import org.imixs.workflow.exceptions.AdapterException;
 import org.imixs.workflow.exceptions.ModelException;
 import org.imixs.workflow.util.XMLParser;
 import org.imixs.workflow.util.XMLTag;
 import org.openbpmn.bpmn.BPMNModel;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-import org.xml.sax.InputSource;
 
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
@@ -58,6 +52,9 @@ import jakarta.inject.Inject;
  * skeleton is compatible with AIResultHandlerXML, which only evaluates the
  * child elements of the XML root - the root element name itself is never
  * interpreted by that adapter.
+ * <p>
+ * The form definition itself is parsed by the {@link FormDefinitionParser},
+ * which is shared with the BPMNSkillTreeCache.
  *
  * @author rsoika
  */
@@ -102,11 +99,11 @@ public class BPMNFormPromptHandler {
     AIModelManager sharedModelManager;
 
     /**
-     * Test-only setter allowing to inject a SharedModelManager instance from
-     * outside this package, bypassing CDI. Intended to be used together with a
+     * Test-only setter allowing to inject an AIModelManager instance from outside
+     * this package, bypassing CDI. Intended to be used together with a
      * MockWorkflowEnvironment in unit/integration tests.
      *
-     * @param sharedModelManager a pre-configured SharedModelManager instance
+     * @param sharedModelManager a pre-configured AIModelManager instance
      */
     public void setSharedModelManager(AIModelManager sharedModelManager) {
         this.sharedModelManager = sharedModelManager;
@@ -145,7 +142,7 @@ public class BPMNFormPromptHandler {
      * current workitem is associated to.
      *
      * @param workitem
-     * @return
+     * @return the raw form definition or an empty string if not found
      */
     public String fetchFormDefinitionByWorkitem(ItemCollection workitem) {
 
@@ -196,12 +193,8 @@ public class BPMNFormPromptHandler {
             }
         }
 
-        Document doc = parseXML(formDefinition);
-        if (doc == null) {
-            return "";
-        }
-
-        List<Element> items = collectItems(doc, filterSet, excludeReadonly);
+        List<ItemSkill> items = collectItems(FormDefinitionParser.parse(formDefinition), filterSet,
+                excludeReadonly);
         if (items.isEmpty()) {
             return "";
         }
@@ -220,31 +213,25 @@ public class BPMNFormPromptHandler {
     }
 
     /**
-     * Collects all <item> elements from a parsed form definition that match the
-     * given items filter and readonly exclusion rule.
+     * Filters the parsed form items by the given items filter and readonly
+     * exclusion rule.
      *
-     * @param doc             the parsed <imixs-form> document
+     * @param allItems        all items parsed from the form definition
      * @param filterSet       optional set of item names to restrict the result to
      *                        (null means no filtering)
      * @param excludeReadonly if true, items resolved as readonly are skipped
-     * @return the list of matching <item> elements, in document order
+     * @return the list of matching items, in document order
      */
-    private List<Element> collectItems(Document doc, Set<String> filterSet, boolean excludeReadonly) {
-        List<Element> items = new ArrayList<>();
-        NodeList itemNodes = doc.getElementsByTagName("item");
-        for (int i = 0; i < itemNodes.getLength(); i++) {
-            Element itemElement = (Element) itemNodes.item(i);
-            String name = itemElement.getAttribute("name");
-            if (name.isBlank()) {
+    private List<ItemSkill> collectItems(List<ItemSkill> allItems, Set<String> filterSet, boolean excludeReadonly) {
+        List<ItemSkill> items = new ArrayList<>();
+        for (ItemSkill item : allItems) {
+            if (filterSet != null && !filterSet.contains(item.getName())) {
                 continue;
             }
-            if (filterSet != null && !filterSet.contains(name)) {
+            if (excludeReadonly && item.isReadonly()) {
                 continue;
             }
-            if (excludeReadonly && isReadonly(itemElement)) {
-                continue;
-            }
-            items.add(itemElement);
+            items.add(item);
         }
         return items;
     }
@@ -264,18 +251,25 @@ public class BPMNFormPromptHandler {
      * AIResultHandlerXML relies on to correctly convert the value back into the
      * workitem (isDouble()/isISODateValue()). The root element name itself is not
      * interpreted by that adapter and can be chosen freely.
+     * <p>
+     * Readonly items are never part of the XML skeleton. They are only listed in
+     * the field mapping as [readonly] context information, so the LLM is not asked
+     * to produce output for them.
      *
      * @param items    the form items to render, in document order
      * @param rootName the root element name to use
      * @return the generated XML skeleton, terminated by a newline
      */
-    private String buildFormXmlSkeleton(List<Element> items, String rootName) {
+    private String buildFormXmlSkeleton(List<ItemSkill> items, String rootName) {
         StringBuilder xml = new StringBuilder();
         xml.append("<").append(rootName).append(">\n");
-        for (Element itemElement : items) {
-            String name = itemElement.getAttribute("name");
-            String formType = itemElement.getAttribute("type");
-            String llmType = mapFormTypeToLLMType(formType);
+        for (ItemSkill item : items) {
+            // readonly items are context information only - no output tag
+            if (item.isReadonly()) {
+                continue;
+            }
+            String name = item.getName();
+            String llmType = mapFormTypeToLLMType(item.getType());
 
             String typeAttribute = "";
             if ("date".equals(llmType) || "double".equals(llmType)) {
@@ -294,23 +288,16 @@ public class BPMNFormPromptHandler {
      * Builds the field mapping description for a list of form items, e.g.:
      *
      * - invoice.total (double, ISO 4217, decimal point, no thousand separator): The
-     * total invoice amount. [required]
+     * total invoice amount [required]
      *
      * @param items the form items to render, in document order
      * @return the generated mapping text
      */
-    private String buildFieldMappingText(List<Element> items) {
+    private String buildFieldMappingText(List<ItemSkill> items) {
         StringBuilder result = new StringBuilder();
-        for (Element itemElement : items) {
-            String name = itemElement.getAttribute("name");
-            String formType = itemElement.getAttribute("type");
-            String label = itemElement.getAttribute("label");
-            String description = itemElement.getAttribute("description");
-            String options = itemElement.getAttribute("options");
-            boolean required = "true".equalsIgnoreCase(itemElement.getAttribute("required"));
-            boolean readonly = isReadonly(itemElement);
-
-            result.append(buildFieldLine(name, formType, label, description, options));
+        for (ItemSkill item : items) {
+            result.append(buildFieldLine(item.getName(), item.getType(), item.getLabel(), item.getDescription(),
+                    item.getOptions(), item.isRequired(), item.isReadonly()));
         }
         return result.toString();
     }
@@ -333,30 +320,11 @@ public class BPMNFormPromptHandler {
     }
 
     /**
-     * Resolves the effective 'readonly' state of an item, applying the cascading
-     * rule from the Imixs Form Specification: an item-level 'readonly' attribute
-     * overrides the enclosing section's default.
-     */
-    private boolean isReadonly(Element itemElement) {
-        String itemValue = itemElement.getAttribute("readonly");
-        if (!itemValue.isBlank()) {
-            return "true".equalsIgnoreCase(itemValue);
-        }
-        org.w3c.dom.Node parent = itemElement.getParentNode();
-        if (parent instanceof Element) {
-            String sectionValue = ((Element) parent).getAttribute("readonly");
-            return "true".equalsIgnoreCase(sectionValue);
-        }
-        return false;
-    }
-
-    /**
      * Builds a single mapping line for one form item, e.g.:
      *
      * - invoice.currency (text, one of: EUR, CHF, GBP, USD): Currency -
-     * invoice.total (double, ISO 4217, decimal point, no thousand separator): The
-     * total invoice amount. [required] - document.company (text): Company:
-     * [readonly]
+     * invoice.total (double, ISO 4217, ...): Total [required] - document.company
+     * (text): Company [readonly]
      *
      * Falls back to the UI 'label' if no 'description' attribute is present.
      *
@@ -372,7 +340,7 @@ public class BPMNFormPromptHandler {
      * @return one formatted line, terminated by a newline
      */
     private String buildFieldLine(String name, String formType, String label, String description,
-            String options) {
+            String options, boolean required, boolean readonly) {
         String llmType = mapFormTypeToLLMType(formType);
         String formatHint = mapFormTypeToFormatHint(formType);
         String enumHint = buildEnumHint(formType, options);
@@ -397,6 +365,14 @@ public class BPMNFormPromptHandler {
             }
 
             line.append(": ").append(text.trim());
+        }
+
+        // Append flags for the LLM
+        if (required) {
+            line.append(" [required]");
+        }
+        if (readonly) {
+            line.append(" [readonly]");
         }
 
         line.append("\n");
@@ -492,21 +468,6 @@ public class BPMNFormPromptHandler {
         case "currency":
             return "ISO 4217, decimal point, no thousand separator";
         default:
-            return null;
-        }
-    }
-
-    /**
-     * Parses a raw XML string into a DOM Document. External entities are disabled
-     * to prevent XXE attacks, since the form definition may originate from a
-     * shared/imported BPMN model.
-     */
-    private Document parseXML(String xml) {
-        try {
-            DocumentBuilder builder = XMLParser.getSecureDocumentBuilder();
-            return builder.parse(new InputSource(new StringReader(xml)));
-        } catch (Exception e) {
-            logger.log(Level.WARNING, "unable to parse form definition: " + e.getMessage(), e);
             return null;
         }
     }
