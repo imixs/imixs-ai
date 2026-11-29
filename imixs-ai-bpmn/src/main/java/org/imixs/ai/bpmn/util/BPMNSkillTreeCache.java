@@ -62,16 +62,16 @@ import jakarta.inject.Inject;
 import jakarta.interceptor.Interceptor;
 
 /**
- * The BPMNSkillTreeCache is an application-scoped singleton EJB that builds
- * and caches a Markdown-formatted "skill tree" representation of all BPMN
- * models, for use in the AI BPMN Skill layer (e.g. AIPromptHandlerBPMNSkills).
+ * The BPMNSkillTreeCache is an application-scoped singleton EJB that builds and
+ * caches a Markdown-formatted "skill tree" representation of all BPMN models,
+ * for use in the AI BPMN Skill layer (e.g. AIPromptHandlerBPMNSkills).
  * <p>
  * The skill tree describes, per model, workflow group and start task, the
  * available events and form fields, so an LLM-based agent can decide which
  * business process to start and which data to collect.
  * <p>
- * This class builds on top of {@link AIModelManager} for read-only access
- * to BPMN model meta data. It does not access the ModelManager directly.
+ * This class builds on top of {@link AIModelManager} for read-only access to
+ * BPMN model meta data. It does not access the ModelManager directly.
  *
  * @see AIModelManager
  * @author rsoika
@@ -82,10 +82,10 @@ public class BPMNSkillTreeCache {
     private static final Logger logger = Logger.getLogger(BPMNSkillTreeCache.class.getName());
 
     /**
-     * Matches an explicit opt-out tag within a Model's, Process/Group's, Task's
-     * or Event's documentation, e.g. <skill.ignore/> or <SKILL.IGNORE />.
-     * Elements marked with this tag are always excluded from the skill tree,
-     * regardless of the level they appear on.
+     * Matches an explicit opt-out tag within a Model's, Process/Group's, Task's or
+     * Event's documentation, e.g. <skill.ignore/> or <SKILL.IGNORE />. Elements
+     * marked with this tag are always excluded from the skill tree, regardless of
+     * the level they appear on.
      */
     private static final Pattern SKILL_IGNORE_PATTERN = Pattern.compile("<\\s*skill\\.ignore\\s*/?\\s*>",
             Pattern.CASE_INSENSITIVE);
@@ -106,8 +106,8 @@ public class BPMNSkillTreeCache {
 
     /**
      * Test-only constructor allowing to inject pre-built dependencies directly,
-     * bypassing CDI. Intended to be used together with a
-     * MockWorkflowEnvironment in unit/integration tests.
+     * bypassing CDI. Intended to be used together with a MockWorkflowEnvironment in
+     * unit/integration tests.
      *
      * @param modelService       a ModelService instance
      * @param sharedModelManager a pre-configured SharedModelManager instance
@@ -118,8 +118,8 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * This method loads the BPMN skill tree if not yet cached. If the cache
-     * already contains a bpmn skillTree the method returns the stored version.
+     * This method loads the BPMN skill tree if not yet cached. If the cache already
+     * contains a bpmn skillTree the method returns the stored version.
      * <p>
      * A client can call reset() to force a rebuild on the next access.
      *
@@ -134,9 +134,6 @@ public class BPMNSkillTreeCache {
         }
 
         // Build the skill snapshot within the active user session context.
-        // BPMNSkillController is @SessionScoped and applies ACL filtering
-        // automatically — the snapshot reflects exactly what the current user
-        // is allowed to start at the time of submission.
         List<ModelSkill> modelSkills = loadSkills();
         skillTree = buildSkillTree(modelSkills);
         logger.info("└── BPMN skill tree written in  " + (System.currentTimeMillis() - l) + "ms "
@@ -170,8 +167,8 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Checks whether the given documentation text explicitly opts out of the
-     * skill tree via the ignore tag.
+     * Checks whether the given documentation text explicitly opts out of the skill
+     * tree via the ignore tag.
      *
      * @param documentation the documentation text to check, may be null
      * @return true if the ignore tag is present
@@ -181,14 +178,13 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Builds the skill tree from the BPMN models.
-     * Iterates over all BPMN Model Groups, their tasks and events, and stores
-     * the result in the skill cache.
+     * Builds the skill tree from the BPMN models. Iterates over all BPMN Model
+     * Groups, their tasks and events, and stores the result in the skill cache.
      * <p>
-     * Model and Process/Group level are excluded (together with everything
-     * beneath them) if their documentation is blank or explicitly marked with
-     * the ignore tag. Task and Event level tolerate blank documentation and are
-     * only excluded if explicitly marked with the ignore tag.
+     * Model and Process/Group level are excluded (together with everything beneath
+     * them) if their documentation is blank or explicitly marked with the ignore
+     * tag. Task and Event level tolerate blank documentation and are only excluded
+     * if explicitly marked with the ignore tag.
      */
     private List<ModelSkill> loadSkills() {
         logger.info("├── loading bpmn skills...");
@@ -314,9 +310,9 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Renders the skill cache as a Markdown-formatted string for use in the
-     * agent system prompt. Events are rendered beneath their task with eventid
-     * so the LLM can select the correct one.
+     * Renders the skill cache as a Markdown-formatted string for use in the agent
+     * system prompt. Events are rendered beneath their task with eventid so the LLM
+     * can select the correct one.
      */
     private String buildSkillTree(List<ModelSkill> modelSkills) {
         StringBuilder result = new StringBuilder();
@@ -411,8 +407,8 @@ public class BPMNSkillTreeCache {
     }
 
     /**
-     * Renders a list of ItemSkills as a Markdown snippet for use in the agent
-     * skill description.
+     * Renders a list of ItemSkills as a Markdown snippet for use in the agent skill
+     * description.
      *
      * @param fields the list of form fields to render
      * @return formatted Markdown string, empty string if fields list is empty
