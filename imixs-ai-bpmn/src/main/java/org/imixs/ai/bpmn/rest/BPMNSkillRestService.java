@@ -43,8 +43,10 @@ import jakarta.ws.rs.core.Response;
  * prompt templates. It is mainly intended for testing and debugging.
  * <ul>
  * <li>GET /ai/bpmn/skills - BPMN skill tree (&lt;skill.bpmn/&gt;)</li>
- * <li>GET /ai/bpmn/skills/metaworkflow - meta workflow skill
+ * <li>GET /ai/bpmn/skills/metaworkflows - meta workflow skill
  * (&lt;skill.metaworkflow/&gt;)</li>
+ * <li>GET /ai/bpmn/skills/coreworkflows - meta workflow skill
+ * (&lt;skill.coreworkflow/&gt;)</li>
  * <li>GET /ai/bpmn/template/model/version/{version} - process flow of a single
  * model version</li>
  * </ul>
@@ -82,7 +84,7 @@ public class BPMNSkillRestService implements Serializable {
     }
 
     /**
-     * Returns the meta workflow skill describing all core processes available for
+     * Returns the meta workflow skill describing all meta processes available for
      * meta workflow modeling, as injected by the &lt;skill.metaworkflow/&gt; tag.
      * <p>
      * Note: the raw skill is returned. If it is empty, the prompt handler replaces
@@ -90,10 +92,26 @@ public class BPMNSkillRestService implements Serializable {
      * empty skill can be recognized.
      */
     @GET
-    @Path("/skills/metaworkflow")
+    @Path("/skills/metaworkflows")
     @Produces({ MediaType.TEXT_PLAIN })
     public Response buildMetaWorkflowSkill() {
         String skill = skillCache.getMetaWorkflowSkill();
+        return Response.ok(skill).build();
+    }
+
+    /**
+     * Returns the core workflow skill describing all core processes available for
+     * meta workflow modeling, as injected by the &lt;skill.metaworkflow/&gt; tag.
+     * <p>
+     * Note: the raw skill is returned. If it is empty, the prompt handler replaces
+     * it with a fallback text - this endpoint returns an empty body instead, so an
+     * empty skill can be recognized.
+     */
+    @GET
+    @Path("/skills/coreworkflows")
+    @Produces({ MediaType.TEXT_PLAIN })
+    public Response buildCoreWorkflowSkill() {
+        String skill = skillCache.getCoreWorkflowSkill();
         return Response.ok(skill).build();
     }
 

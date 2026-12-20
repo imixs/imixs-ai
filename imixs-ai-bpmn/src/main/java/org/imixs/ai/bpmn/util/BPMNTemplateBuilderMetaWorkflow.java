@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.logging.Logger;
 import java.util.regex.Pattern;
 
+import org.imixs.workflow.bpmn.BPMNUtil;
 import org.openbpmn.bpmn.BPMNModel;
 import org.openbpmn.bpmn.BPMNTypes;
 import org.openbpmn.bpmn.elements.Activity;
@@ -29,33 +30,39 @@ import org.w3c.dom.Element;
  * <ul>
  * <li>start messages: message start events - a meta model can start a new core
  * process with them</li>
+ * <li>select messages: message catch events without an Imixs activityid leading
+ * to a task - a meta model can select an existing core process in this task as
+ * its context</li>
  * <li>published messages: message throw events following a task - sent while
  * the core process is running</li>
  * <li>completion messages: names of tasks followed by an end event - sent when
  * the core process reaches the end task</li>
  * </ul>
- * Only workflow groups with at least one message start event are described: a
- * meta workflow only receives messages from core processes it started itself.
+ * The messages are listed in this order. The name of a message is free and
+ * describes its business meaning - a select message is recognized by its
+ * structure, not by its name.
+ * <p>
+ * Only workflow groups with at least one start or select message are described:
+ * a meta workflow only receives messages from core processes it started or
+ * selected.
  * <p>
  * The result of this builder is a Markdown section used as a skill in LLM
  * prompts.
  */
-public class MetaWorkflowSkillBuilder {
+public class BPMNTemplateBuilderMetaWorkflow {
 
-    private static final Logger logger = Logger.getLogger(MetaWorkflowSkillBuilder.class.getName());
-
-    /** Value of the 'exporter' attribute written by Imixs-Diagram. */
-    public static final String META_MODEL_EXPORTER = "imixs.meta.diagram";
+    private static final Logger logger = Logger.getLogger(BPMNTemplateBuilderMetaWorkflow.class.getName());
 
     private static final Pattern HTML_TAG_PATTERN = Pattern.compile("<[^>]+>");
 
-    private MetaWorkflowSkillBuilder() {
+    private BPMNTemplateBuilderMetaWorkflow() {
     }
 
     /**
      * Returns the Markdown description of a workflow group, or an empty string if
      * the group can not be used in meta models: the process is missing, has no
-     * documentation, is marked with the ignore tag or has no message start event.
+     * documentation, is marked with the ignore tag or has neither a message start
+     * event nor a select event.
      *
      * @param group         - name of the workflow group (the BPMN process)
      * @param documentation - documentation of the workflow group, as provided by
@@ -87,6 +94,7 @@ public class MetaWorkflowSkillBuilder {
 
         // message name -> documentation
         Map<String, String> startMessages = new LinkedHashMap<>();
+        Map<String, String> selectMessages = new LinkedHashMap<>();
         Map<String, String> publishedMessages = new LinkedHashMap<>();
         Map<String, String> completionMessages = new LinkedHashMap<>();
 
@@ -97,6 +105,10 @@ public class MetaWorkflowSkillBuilder {
             if (BPMNTypes.START_EVENT.equals(event.getType())) {
                 for (String name : getMessageNames(event, messageNames)) {
                     startMessages.put(name, toText(event.getDocumentation()));
+                }
+            } else if (BPMNTypes.CATCH_EVENT.equals(event.getType()) && isSelectEvent(event)) {
+                for (String name : getMessageNames(event, messageNames)) {
+                    selectMessages.put(name, toText(event.getDocumentation()));
                 }
             } else if (BPMNTypes.THROW_EVENT.equals(event.getType()) && followsTask(event)) {
                 for (String name : getMessageNames(event, messageNames)) {
@@ -111,11 +123,13 @@ public class MetaWorkflowSkillBuilder {
         }
 
         logger.fine("│   │   ├── start messages: " + startMessages.keySet());
+        logger.fine("│   │   ├── select messages: " + selectMessages.keySet());
         logger.fine("│   │   ├── published messages: " + publishedMessages.keySet());
         logger.fine("│   │   ├── completion messages: " + completionMessages.keySet());
-        if (startMessages.isEmpty()) {
-            // a meta workflow only receives messages from core processes it started itself
-            logger.fine("│   │   ├── ⚠️ process has no message start event");
+        if (startMessages.isEmpty() && selectMessages.isEmpty()) {
+            // a meta workflow only receives messages from core processes it started or
+            // selected
+            logger.fine("│   │   ├── ⚠️ process has neither a message start event nor a select event");
             return "";
         }
 
@@ -123,6 +137,8 @@ public class MetaWorkflowSkillBuilder {
         result.append("## Workflow group: ").append(group).append("\n");
         result.append(text).append("\n\n");
         appendMessages(result, "Start messages (start a new ", group, " process):", startMessages);
+        appendMessages(result, "Select messages (select an existing ", group, " process as context):",
+                selectMessages);
         appendMessages(result, "Messages sent while the ", group, " process is running:", publishedMessages);
         appendMessages(result, "Completion messages (sent when the ", group, " process ends):", completionMessages);
         return result.toString();
@@ -186,6 +202,23 @@ public class MetaWorkflowSkillBuilder {
         for (SequenceFlow flow : event.getIngoingSequenceFlows()) {
             BPMNElementNode source = flow.getSourceElement();
             if (source instanceof Activity) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A select event is a message catch event without an Imixs activityid leading
+     * to a task. Imixs events (with an activityid) are processing events and never
+     * select events.
+     */
+    private static boolean isSelectEvent(Event event) {
+        if (BPMNUtil.isImixsEventElement(event)) {
+            return false;
+        }
+        for (SequenceFlow flow : event.getOutgoingSequenceFlows()) {
+            if (flow.getTargetElement() instanceof Activity) {
                 return true;
             }
         }
