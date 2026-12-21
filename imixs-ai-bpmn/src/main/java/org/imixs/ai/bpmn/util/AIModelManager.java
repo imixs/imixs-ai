@@ -77,10 +77,6 @@ public class AIModelManager {
 
     private static final Logger logger = Logger.getLogger(AIModelManager.class.getName());
 
-    // BPMN Exporter types
-    public static final String META_MODEL_EXPORTER = "imixs.meta.diagram";
-    public static final String OPENBPMN_EXPORTER = "org.openbpmn";
-
     @Inject
     WorkflowService workflowService;
 

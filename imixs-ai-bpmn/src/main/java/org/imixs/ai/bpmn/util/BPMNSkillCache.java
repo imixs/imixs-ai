@@ -39,11 +39,11 @@ import org.imixs.ai.bpmn.skill.ModelSkill;
 import org.imixs.ai.bpmn.skill.ProcessSkill;
 import org.imixs.ai.bpmn.skill.TaskSkill;
 import org.imixs.workflow.ItemCollection;
+import org.imixs.workflow.ModelManager;
 import org.imixs.workflow.engine.DocumentEvent;
 import org.imixs.workflow.engine.ModelService;
 import org.imixs.workflow.exceptions.ModelException;
 import org.openbpmn.bpmn.BPMNModel;
-import org.openbpmn.bpmn.exceptions.BPMNModelException;
 
 import jakarta.annotation.Priority;
 import jakarta.ejb.Singleton;
@@ -182,7 +182,7 @@ public class BPMNSkillCache {
      */
     public String getCoreWorkflowSkill() {
         if (coreWorkflowSkill != null && !coreWorkflowSkill.isEmpty()) {
-            logger.info("├── core workflow skills taken from cache (" + metaWorkflowSkill.length() + " chars)");
+            logger.info("├── core workflow skills taken from cache (" + coreWorkflowSkill.length() + " chars)");
             return coreWorkflowSkill;
         }
         coreWorkflowSkill = buildCoreWorkflowSkill();
@@ -195,6 +195,7 @@ public class BPMNSkillCache {
     public void reset() {
         skillTree = null;
         metaWorkflowSkill = null;
+        coreWorkflowSkill = null;
         logger.info("├── BPMNSkillTreeCache reset - skill caches cleared.");
     }
 
@@ -441,58 +442,48 @@ public class BPMNSkillCache {
     }
 
     /**
-     * Builds the core workflow skill. For each workflow group the latest model
-     * version is described by the {@link BPMNTemplateBuilderMetaWorkflow}. Only
-     * models created by Open-BPMN are included.
+     * Builds the core workflow skill. For each workflow group of a core model the
+     * latest model version is described by the
+     * {@link BPMNTemplateBuilderMetaWorkflow}.
      *
      * @return the Markdown description of all core processes, may be empty
      */
     private String buildCoreWorkflowSkill() {
-        return buildMetaWorkflowSkillByExporterType(AIModelManager.OPENBPMN_EXPORTER);
+        return buildWorkflowSkill("core", modelService.findAllCoreWorkflowGroups());
     }
 
     /**
-     * Builds the meta workflow skill. For each workflow group the latest model
-     * version is described by the {@link BPMNTemplateBuilderMetaWorkflow}. Only
-     * meta models created by Imixs-Diagram are included.
+     * Builds the meta workflow skill. For each workflow group of a meta model the
+     * latest model version is described by the
+     * {@link BPMNTemplateBuilderMetaWorkflow}.
      *
      * @return the Markdown description of all meta processes, may be empty
      */
     private String buildMetaWorkflowSkill() {
-        return buildMetaWorkflowSkillByExporterType(AIModelManager.META_MODEL_EXPORTER);
+        return buildWorkflowSkill("meta", modelService.findAllMetaWorkflowGroups());
     }
 
     /**
-     * Builds a workflow skill for all workflow groups. Only models whose 'exporter'
-     * attribute exactly matches the given exporter type are described.
+     * Builds a workflow skill for the given workflow groups. The model type (core or
+     * meta) is resolved by the ModelService.
      *
-     * @param exporterType - the exporter to match, e.g. 'org.openbpmn' or
-     *                     'imixs.meta.diagram'
-     * @return the Markdown description of the matching processes, may be empty
+     * @param type   - 'core' or 'meta', used for logging only
+     * @param groups - the workflow groups to describe
+     * @return the Markdown description of the groups, may be empty
      */
-    private String buildMetaWorkflowSkillByExporterType(String exporterType) {
+    private String buildWorkflowSkill(String type, List<String> groups) {
         long start = System.currentTimeMillis();
-        logger.info("├── loading workflow skills for exporter '" + exporterType + "'...");
+        logger.info("├── loading " + type + " workflow skills...");
         StringBuilder result = new StringBuilder();
-        List<String> groups = modelService.findAllWorkflowGroups();
+        ModelManager modelManager = sharedModelManager.getModelManager();
         for (String group : groups) {
             try {
                 String version = modelService.findVersionByGroup(group);
-                BPMNModel model = sharedModelManager.getModelManager().getModel(version);
-                String exporter = model.getDoc().getDocumentElement().getAttribute("exporter");
-                logger.fine("│   │   ├── model version: " + version + ", exporter: " + exporter);
-
-                // include only models created by the requested exporter
-                if (!exporterType.equals(exporter)) {
-                    logger.info("│   │   ├── skip - exporter '" + exporter + "' does not match");
-                    continue;
-                }
-
+                BPMNModel model = modelManager.getModel(version);
                 logger.info("│   ├── workflow group '" + group + "'");
-                String documentation = sharedModelManager.getModelManager()
-                        .loadProcess(group, model)
-                        .getItemValueString("documentation");
-                String section = BPMNTemplateBuilderMetaWorkflow.describe(group, documentation, model);
+                String documentation = modelManager.loadProcess(group, model).getItemValueString("documentation");
+                String section = BPMNTemplateBuilderMetaWorkflow.describe(group, documentation,
+                        modelManager.findMessageInterfaceByGroup(model, group));
                 if (section.isEmpty()) {
                     logger.info("│   ├── skip workflow group '" + group
                             + "' - no documentation, ignore tag or no messages");
@@ -500,12 +491,12 @@ public class BPMNSkillCache {
                 }
                 logger.info("│   ├── adding workflow group '" + group + "' (" + version + ")");
                 result.append(section);
-            } catch (ModelException | BPMNModelException e) {
+            } catch (ModelException e) {
                 logger.warning("│   ├── failed to read workflow group '" + group + "': " + e.getMessage());
             }
         }
-        logger.info("└── workflow skills for exporter '" + exporterType + "' loaded in "
-                + (System.currentTimeMillis() - start) + "ms (" + result.length() + " chars)");
+        logger.info("└── " + type + " workflow skills loaded in " + (System.currentTimeMillis() - start) + "ms ("
+                + result.length() + " chars)");
         return result.toString();
     }
 
