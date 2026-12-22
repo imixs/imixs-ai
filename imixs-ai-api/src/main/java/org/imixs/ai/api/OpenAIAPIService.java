@@ -55,6 +55,7 @@ import jakarta.inject.Inject;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
+import jakarta.json.JsonException;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
@@ -229,25 +230,48 @@ public class OpenAIAPIService implements Serializable {
         JsonObject parsedJsonObject = jsonReader.readObject();
         jsonReader.close();
 
-        // Check finish_reason
-        if (!parsedJsonObject.containsKey("choices")) {
+        boolean debug = contextHandler != null && contextHandler.isDebug();
+
+        if (!parsedJsonObject.containsKey("choices")
+                || parsedJsonObject.get("choices").getValueType() != JsonValue.ValueType.ARRAY) {
             return null;
         }
         JsonArray choices = parsedJsonObject.getJsonArray("choices");
-        if (choices == null || choices.isEmpty()) {
+        if (choices.isEmpty() || choices.get(0).getValueType() != JsonValue.ValueType.OBJECT) {
             return null;
         }
         JsonObject firstChoice = choices.getJsonObject(0);
-        String finishReason = firstChoice.getString("finish_reason", "");
-        if (!"tool_calls".equals(finishReason)) {
+        String finishReason = firstChoice.containsKey("finish_reason")
+                && firstChoice.get("finish_reason").getValueType() == JsonValue.ValueType.STRING
+                        ? firstChoice.getString("finish_reason")
+                        : "";
+        JsonObject message = firstChoice.containsKey("message")
+                && firstChoice.get("message").getValueType() == JsonValue.ValueType.OBJECT
+                        ? firstChoice.getJsonObject("message")
+                        : null;
+
+        // Tool calls are detected by the tool_calls array, not by the finish_reason:
+        // some servers (e.g. Ollama, older llama.cpp versions) send 'stop'.
+        JsonArray toolCalls = readToolCalls(message);
+        String content = readContent(message);
+        if (debug) {
+            logger.info("│   ├── 🔎 completion: finish_reason=" + (finishReason.isEmpty() ? "(missing)" : finishReason)
+                    + ", tool_calls=" + toolCalls.size() + ", content=" + describeContent(message));
+        }
+        if (toolCalls.isEmpty()) {
+            if ("tool_calls".equals(finishReason)) {
+                logger.warning("│   ├── ⚠️ finish_reason=tool_calls, but the message contains no tool calls"
+                        + " - the answer is processed as text");
+            }
             return null;
         }
-
-        // Extract tool_calls from the assistant message
-        JsonObject message = firstChoice.getJsonObject("message");
-        JsonArray toolCalls = message.getJsonArray("tool_calls");
-        if (toolCalls == null || toolCalls.isEmpty()) {
-            return null;
+        if (!"tool_calls".equals(finishReason)) {
+            logger.warning("│   ├── ⚠️ the message contains " + toolCalls.size()
+                    + " tool call(s), but finish_reason=" + (finishReason.isEmpty() ? "(missing)" : finishReason)
+                    + " - the tool calls are processed");
+        }
+        if (debug && !content.isEmpty()) {
+            logger.info("│   ├── 💬 text besides the tool calls: " + content);
         }
 
         // Add the assistant message with tool_calls to the context
@@ -255,18 +279,33 @@ public class OpenAIAPIService implements Serializable {
         contextHandler.addToolCallAssistantMessage(message.toString());
 
         // Process each tool call
+        int toolCallIndex = 0;
         for (JsonValue toolCallValue : toolCalls) {
-            JsonObject toolCall = toolCallValue.asJsonObject();
-            String toolCallId = toolCall.getString("id");
-            JsonObject function = toolCall.getJsonObject("function");
-            String toolName = function.getString("name");
-
-            // Parse arguments - this is JSON in JSON!
-            String argumentsString = function.getString("arguments");
-            JsonObject arguments;
-            try (JsonReader argReader = Json.createReader(new StringReader(argumentsString))) {
-                arguments = argReader.readObject();
+            toolCallIndex++;
+            if (toolCallValue.getValueType() != JsonValue.ValueType.OBJECT) {
+                logger.warning("│   ├── ⚠️ tool call #" + toolCallIndex + " is no JSON object: " + toolCallValue);
+                throw new AdapterException(OpenAIAPIService.class.getSimpleName(), "TOOL_CALL_ERROR",
+                        "Tool call #" + toolCallIndex + " is no JSON object.");
             }
+            JsonObject toolCall = toolCallValue.asJsonObject();
+            JsonObject function = toolCall.containsKey("function")
+                    && toolCall.get("function").getValueType() == JsonValue.ValueType.OBJECT
+                            ? toolCall.getJsonObject("function")
+                            : null;
+            String toolName = function == null ? "" : function.getString("name", "");
+            if (toolName.isBlank()) {
+                logger.warning("│   ├── ⚠️ tool call #" + toolCallIndex + " has no function name: " + toolCall);
+                throw new AdapterException(OpenAIAPIService.class.getSimpleName(), "TOOL_CALL_ERROR",
+                        "Tool call #" + toolCallIndex + " has no function name.");
+            }
+            String toolCallId = toolCall.getString("id", "");
+            if (toolCallId.isBlank()) {
+                // some servers (e.g. Ollama) send no id - the context needs one
+                toolCallId = "call_" + toolCallIndex;
+                logger.warning("│   ├── ⚠️ tool call '" + toolName + "' has no id - using '" + toolCallId + "'");
+            }
+
+            JsonObject arguments = readArguments(toolName, function);
 
             logger.info("├── Tool Call: " + toolName + " / arguments: " + arguments);
 
@@ -339,7 +378,85 @@ public class OpenAIAPIService implements Serializable {
 
         // return the toolCallResult object
         // return new ToolCallResult(true, taskComplete, resultValue);
-        return new ToolCallResult(true, taskComplete, resultValue, taskCompleteToolCallId);
+        return new ToolCallResult(true, taskComplete, resultValue, taskCompleteToolCallId, content);
+    }
+
+    /**
+     * Returns the arguments of a tool call. OpenAI sends them as a JSON string
+     * ("JSON in JSON"), some servers (e.g. Ollama) as a JSON object. Missing
+     * arguments are an empty object.
+     *
+     * @throws AdapterException if the arguments are no JSON object; the raw text
+     *                          is logged
+     */
+    static JsonObject readArguments(String toolName, JsonObject function) throws AdapterException {
+        JsonValue value = function.get("arguments");
+        if (value == null || value.getValueType() == JsonValue.ValueType.NULL) {
+            logger.warning("│   ├── ⚠️ tool call '" + toolName + "' has no arguments");
+            return JsonValue.EMPTY_JSON_OBJECT;
+        }
+        if (value.getValueType() == JsonValue.ValueType.OBJECT) {
+            return value.asJsonObject();
+        }
+        String raw = value.getValueType() == JsonValue.ValueType.STRING ? function.getString("arguments")
+                : value.toString();
+        if (raw.isBlank()) {
+            logger.warning("│   ├── ⚠️ tool call '" + toolName + "' has empty arguments");
+            return JsonValue.EMPTY_JSON_OBJECT;
+        }
+        try (JsonReader reader = Json.createReader(new StringReader(raw))) {
+            return reader.readObject();
+        } catch (JsonException | IllegalStateException e) {
+            // the LLM sent arguments that are no JSON object - log the raw text
+            logger.warning("│   ├── ⚠️ invalid arguments for tool '" + toolName + "': " + e.getMessage());
+            logger.warning("│   │   raw arguments: " + raw);
+            throw new AdapterException(OpenAIAPIService.class.getSimpleName(), "TOOL_CALL_ERROR",
+                    "The arguments of the tool call '" + toolName + "' are no valid JSON object.");
+        }
+    }
+
+    /**
+     * Returns the tool calls of an assistant message, or an empty array if the
+     * message has none (field missing, null or not an array).
+     */
+    static JsonArray readToolCalls(JsonObject message) {
+        if (message == null || !message.containsKey("tool_calls")
+                || message.get("tool_calls").getValueType() != JsonValue.ValueType.ARRAY) {
+            return JsonValue.EMPTY_JSON_ARRAY;
+        }
+        return message.getJsonArray("tool_calls");
+    }
+
+    /**
+     * Returns the trimmed text of an assistant message. Returns an empty string
+     * if the field 'content' is missing, null or not a string - servers differ
+     * here when a message only contains tool calls.
+     */
+    static String readContent(JsonObject message) {
+        if (message == null || !message.containsKey("content")
+                || message.get("content").getValueType() != JsonValue.ValueType.STRING) {
+            return "";
+        }
+        return message.getString("content").trim();
+    }
+
+    /** Describes the state of the field 'content' for the debug log. */
+    static String describeContent(JsonObject message) {
+        if (message == null) {
+            return "(no message)";
+        }
+        if (!message.containsKey("content")) {
+            return "(missing)";
+        }
+        JsonValue value = message.get("content");
+        if (value.getValueType() == JsonValue.ValueType.NULL) {
+            return "(null)";
+        }
+        if (value.getValueType() != JsonValue.ValueType.STRING) {
+            return "(" + value.getValueType().name().toLowerCase() + ")";
+        }
+        String text = message.getString("content").trim();
+        return text.isEmpty() ? "(empty)" : text.length() + " chars";
     }
 
     /**

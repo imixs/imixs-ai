@@ -37,12 +37,35 @@ public class ToolCallResult {
     // this.resultValue = resultValue;
     // }
 
+    // free text the LLM sent besides the tool calls, never null
+    private final String content;
+
     public ToolCallResult(boolean wasToolCall, boolean taskComplete, String resultValue,
             String taskCompleteToolCallId) {
+        this(wasToolCall, taskComplete, resultValue, taskCompleteToolCallId, "");
+    }
+
+    /**
+     * @param content - the free text of the assistant message besides the tool
+     *                calls; null is stored as an empty string
+     */
+    public ToolCallResult(boolean wasToolCall, boolean taskComplete, String resultValue,
+            String taskCompleteToolCallId, String content) {
         this.wasToolCall = wasToolCall;
         this.taskComplete = taskComplete;
         this.resultValue = resultValue;
         this.taskCompleteToolCallId = taskCompleteToolCallId;
+        this.content = content == null ? "" : content;
+    }
+
+    /**
+     * The free text the LLM sent in the same message as the tool calls (the
+     * 'content' of the assistant message), e.g. an explanation for the user.
+     * Returns an empty string if the LLM sent no text - depending on the server
+     * the field is missing, null or empty in this case.
+     */
+    public String getContent() {
+        return content;
     }
 
     public String getTaskCompleteToolCallId() {

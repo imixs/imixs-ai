@@ -499,7 +499,16 @@ public class AIAgentOperator {
                     logger.log(Level.INFO,
                             "│   ├── 🔁 processing tool calls successful");
 
-                    String agentResponse = openAIAPIService.processPromptResult(response, resultType, workitem);
+                    // The text besides the tool calls is optional - depending on the server
+                    // the field 'content' is missing, null or empty if the LLM only called
+                    // tools. processPromptResult() is only called for a text, as it throws
+                    // an exception without one.
+                    String agentResponse = "";
+                    if (!toolCallResult.getContent().isEmpty()) {
+                        agentResponse = openAIAPIService.processPromptResult(response, resultType, workitem);
+                    } else if (debug) {
+                        logger.log(Level.INFO, "│   ├── tool calls without text - no agent response");
+                    }
 
                     // Full narrative report (the LLM's free-text content alongside the tool
                     // call), independent of comment.user - for display in the web UI.
