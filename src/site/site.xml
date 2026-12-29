@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<project name="Imixs-AI - Documentation">
+
+	<skin>
+		<groupId>org.imixs.workflow</groupId>
+		<artifactId>imixs-maven-skin-ai</artifactId>
+		<version>2.0.0</version>
+	</skin>
+
+	<body>
+		<menu name="Documentation">
+			<item name="Home" href="index.html" collapse="true">
+
+			</item>
+
+			<item name="Modelling" href="modelling/index.html" collapse="true">
+				<item name="LLM Prompts" href="modelling/how-to-prompt.html" />
+				<item name="AI Assist" href="modelling/assist.html" />
+				<item name="AI Conditions" href="modelling/conditional-gateway.html" />
+				<item name="Async Prompting" href="modelling/async.html" />
+				<item name="Skills" href="modelling/skills.html" />
+				<item name="BPMN Skill" href="modelling/bpmn-skill.html" />
+			</item>
+
+
+			<item name="BPMN AI Agent" href="agent/index.html" collapse="true">
+				<item name="How to Model" href="agent/howto_model.html" />
+				<item name="Tool Calls" href="agent/tool_calls/index.html" collapse="true">
+					<item name="Task Complete" href="agent/tool_calls/task_complete.html" />
+					<item name="Find Workitem" href="agent/tool_calls/find_workitem.html" />
+					<item name="Update Workitem" href="agent/tool_calls/update_workitem.html" />
+					<item name="Link Workitem" href="agent/tool_calls/link_workitem.html" />
+					<item name="Aggregate Workitems"
+						href="agent/tool_calls/aggregate_workitems.html" />
+					<item name="Aggregate Dataview" href="agent/tool_calls/aggregate_dataview.html" />
+					<item name="RAG Retrieval" href="agent/tool_calls/rag_retrieval.html" />
+					<item name="RAG Select" href="agent/tool_calls/rag_select.html" />
+				</item>
+
+			</item>
+
+			<item name="RAG" href="rag/index.html" collapse="true"> </item>
+
+		</menu>
+		
+		<menu name="Project">
+			<item name="Project License" href="licenses.html" />
+			<item name="Dependencies" href="dependencies.html" />
+			<item name="JavaDocs" target="_blank" href="./apidocs/index.html" />
+		</menu>
+
+
+
+
+
+	</body>
+
+</project>
